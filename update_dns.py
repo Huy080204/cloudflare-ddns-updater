@@ -10,7 +10,7 @@ load_dotenv()
 API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
 
 # 🛠 Configuration
-SUBDOMAINS_TO_UPDATE = ['homelab', 'call-center-api', 'call-center-cms', 'call-center-sdk-api', 'call-center-sdk-cms', 'fe', 'master-api', 'media-api', 'meta-cms', 'rabbitmq', 'sns-api', 'socket-api', 'tenant-api', 'tenant-cms']  # Add subdomains here
+SUBDOMAINS_TO_UPDATE = ['test', 'homelab', 'call-center-api', 'call-center-cms', 'call-center-sdk-api', 'call-center-sdk-cms', 'fe', 'master-api', 'media-api', 'meta-cms', 'rabbitmq', 'sns-api', 'socket-api', 'tenant-api', 'tenant-cms']  # Add subdomains here
 # SUBDOMAINS_TO_UPDATE = ['test']  # Add subdomains here
 CREATE_IF_MISSING = False  # Set to True if you want to auto-create missing A records
 IP_FILE = 'last_ip.txt'
