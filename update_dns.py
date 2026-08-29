@@ -1,18 +1,20 @@
 import requests
 import os
+import ipaddress
 from dotenv import load_dotenv
 from telegram_notifier import send_telegram_message
 
-# Load .env file
+# Load .env filea
 load_dotenv()
 
 # 🔐 Cloudflare API Token from .env file
 API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
 
 # 🛠 Configuration
-SUBDOMAINS_TO_UPDATE = ['test', 'homelab', 'call-center-api', 'call-center-cms', 'call-center-sdk-api', 'call-center-sdk-cms', 'fe', 'master-api', 'media-api', 'meta-cms', 'rabbitmq', 'sns-api', 'socket-api', 'tenant-api', 'tenant-cms']  # Add subdomains here
-# SUBDOMAINS_TO_UPDATE = ['test']  # Add subdomains here
-CREATE_IF_MISSING = False  # Set to True if you want to auto-create missing A records
+# A records are auto-discovered per zone by matching this comment/tag instead of
+# a hard-coded subdomain list. On Cloudflare, set the record's "Comment" field to
+# this value for every A record that should track this machine's public IP.
+DDNS_TAG = os.getenv("DDNS_TAG", "ddns-auto")
 IP_FILE = 'last_ip.txt'
 
 # Headers for Cloudflare API
@@ -22,7 +24,20 @@ HEADERS = {
 }
 
 def get_public_ip():
-    return requests.get("https://api.ipify.org").text.strip()
+    try:
+        response = requests.get("https://api.ipify.org?format=json", timeout=10)
+        response.raise_for_status()
+        data = response.json()
+        ip = data["ip"].strip()
+
+        ipaddress.ip_address(ip)
+        return ip
+
+    except Exception as e:
+        error_msg = f"❌ Failed to get public IP: {e}"
+        print(error_msg)
+        # send_telegram_message(error_msg)
+        return None
 
 def read_saved_ip():
     if os.path.exists(IP_FILE):
@@ -55,27 +70,33 @@ def get_all_zones():
 
     return zones
 
-def get_record_id(zone_id, full_record_name):
-    response = requests.get(
-        f'https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records?type=A&name={full_record_name}',
-        headers=HEADERS
-    )
-    result = response.json()
-    if result['success'] and result['result']:
-        return result['result'][0]['id'], result['result'][0]['content']
-    return None, None
+def get_tagged_records(zone_id):
+    """Return all A records in the zone whose comment matches DDNS_TAG."""
+    records = []
+    page = 1
+    per_page = 100
 
-def update_or_create_record(zone_id, full_record_name, ip):
-    record_id, current_ip = get_record_id(zone_id, full_record_name)
+    while True:
+        response = requests.get(
+            f'https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records'
+            f'?type=A&comment.exact={DDNS_TAG}&page={page}&per_page={per_page}',
+            headers=HEADERS
+        )
+        result = response.json()
+        if not result['success']:
+            raise Exception(f"Failed to fetch DNS records: {result}")
+        records.extend(result['result'])
 
-    if record_id is None:
-        if CREATE_IF_MISSING:
-            print(f"➕ Creating new A record for {full_record_name}")
-        else:
-            print(f"⚠️  Record for {full_record_name} does not exist. Skipping (CREATE_IF_MISSING = False).")
-            return None
+        if page * per_page >= result['result_info']['total_count']:
+            break
+        page += 1
 
-    if current_ip == ip:
+    return records
+
+def update_record(zone_id, record, ip):
+    full_record_name = record['name']
+
+    if record['content'] == ip:
         print(f"✔ No update needed for {full_record_name}, IP unchanged.")
         return None
 
@@ -83,31 +104,26 @@ def update_or_create_record(zone_id, full_record_name, ip):
         "type": "A",
         "name": full_record_name,
         "content": ip,
-        "ttl": 1,
-        "proxied": False
+        "ttl": record.get('ttl', 1),
+        "proxied": record.get('proxied', False),
+        "comment": DDNS_TAG,
     }
 
-    if record_id:
-        url = f'https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records/{record_id}'
-        response = requests.put(url, headers=HEADERS, json=data)
-        action = "🔄 Updated"
-    elif CREATE_IF_MISSING:
-        url = f'https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records'
-        response = requests.post(url, headers=HEADERS, json=data)
-        action = "✅ Created"
-    else:
-        print(f"⚠️  Record for {full_record_name} not found and CREATE_IF_MISSING is False. Skipping.")
-        return None
+    url = f"https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records/{record['id']}"
+    response = requests.put(url, headers=HEADERS, json=data)
 
     if response.ok:
-        print(f"{action} record for {full_record_name} → {ip}")
-        return f"{action}: {full_record_name} → {ip}"
+        print(f"🔄 Updated record for {full_record_name} → {ip}")
+        return f"🔄 Updated: {full_record_name} → {ip}"
     else:
         print(f"❌ Error updating {full_record_name}: {response.json()}")
         return f"FAILED: {full_record_name} → {ip}\nError: {response.text}"
 
 def main():
     current_ip = get_public_ip()
+    if not current_ip:
+        return
+    
     saved_ip = read_saved_ip()
 
     if current_ip == saved_ip:
@@ -129,9 +145,9 @@ def main():
         domain = zone['name']
         zone_id = zone['id']
         try:
-            for sub in SUBDOMAINS_TO_UPDATE:
-                record_name = domain if sub == '@' else f"{sub}.{domain}"
-                result = update_or_create_record(zone_id, record_name, current_ip)
+            records = get_tagged_records(zone_id)
+            for record in records:
+                result = update_record(zone_id, record, current_ip)
                 if result:
                     changed_records.append(result)
         except Exception as e:
